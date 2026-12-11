@@ -77,7 +77,7 @@ O nome de cada lista mostra **quantos itens ela tem** e o **tamanho total**:
 
 - **Uma lista inteira:** clique na faixa colorida (**VERDE**, **AMARELO** ou **AZUL**). Isso marca ou desmarca todos os itens daquela cor, e a faixa mostra quanto está marcado.
 - **Item por item:** marque a caixinha ao lado de cada item.
-- **Atalhos:** o botão **"Marcar recomendados (verdes)"** volta à seleção padrão, e **"Desmarcar tudo"** limpa a seleção.
+- **Atalhos:** o botão **"Marcar recomendados"** volta à seleção padrão (só os verdes), e **"Desmarcar tudo"** limpa a seleção.
 
 ![Seleção por cor](docs/img/selecao-por-cor.png)
 
@@ -101,6 +101,32 @@ Clique no **nome** de um item para ver, no painel de baixo:
 4. O app analisa o PC de novo automaticamente.
 
 > ⚠️ **A limpeza é definitiva.** Os arquivos não vão para a Lixeira.
+
+---
+
+## ⏰ Abertura automática
+
+O app pode abrir sozinho num horário fixo, para você não esquecer de limpar o PC. Ele **só abre e faz a análise**. A limpeza continua sendo você quem decide e confirma.
+
+Clique em **"Abertura automática..."** e escolha:
+
+- **Horário:** a hora em que o app vai abrir.
+- **Dias da semana:** marque os dias, por exemplo de segunda a sexta às 13:00. Os atalhos **Segunda a sexta**, **Todos os dias** e **Nenhum** agilizam.
+- **A cada X dias:** por exemplo a cada 15 ou 20 dias, a partir da data que você escolher.
+
+Antes de salvar, a janela mostra quando será a **próxima abertura**. Clique em **Salvar**.
+
+![Abertura automática](docs/img/abertura-automatica.png)
+
+Depois de salvar, o topo da janela principal mostra o agendamento e a próxima abertura, por exemplo: *"Abertura automática: segunda a sexta às 13:00 • próxima: sex 12/12 às 13:00"*.
+
+**Como funciona:**
+- **PC desligado no horário:** aquela data é **pulada**, e o app abre só na próxima data agendada. Ele não abre atrasado quando você liga o PC.
+- **Usuário conectado:** o app só abre se você estiver conectado ao Windows naquele horário.
+- **Agendador de Tarefas:** o agendamento é feito pelo Agendador de Tarefas do Windows, com a tarefa **"Limpeza do PC - Abertura automatica"**. Não fica nada rodando em segundo plano e não precisa de administrador.
+- **Mudar ou desligar:** abra **"Abertura automática..."** de novo, altere e clique em **Salvar**, ou clique em **Desativar abertura automática**.
+
+> 📁 Se você **mover a pasta do app** para outro lugar, abra o app e salve a abertura automática de novo, para o Windows encontrar o novo caminho.
 
 ---
 
@@ -176,6 +202,9 @@ Isso acontece com arquivos baixados da internet. Clique com o botão direito em 
 ```powershell
 Get-ChildItem | Unblock-File
 ```
+
+**O app não abriu no horário agendado.**
+Confira se o PC estava ligado e se você estava conectado ao Windows naquele horário. Se não estava, a data foi pulada de propósito. Para testar, agende para 2 minutos à frente. Também dá para abrir o **Agendador de Tarefas** do Windows, clicar com o botão direito em **"Limpeza do PC - Abertura automatica"** e escolher **Executar**.
 
 **Quero só ver a análise, sem a janela.**
 

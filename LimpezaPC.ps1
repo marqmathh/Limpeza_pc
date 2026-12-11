@@ -14,7 +14,8 @@
 #>
 param(
     [switch]$Teste,
-    [string]$Captura
+    [string]$Captura,
+    [switch]$Agendado      # passado pelo Agendador de Tarefas na abertura automática
 )
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -550,8 +551,8 @@ $fontBold = New-Object System.Drawing.Font('Segoe UI', 9.75, [System.Drawing.Fon
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Limpeza do PC'
 $form.Font = $font
-$form.Size = New-Object System.Drawing.Size((Px 1120), (Px 780))
-$form.MinimumSize = New-Object System.Drawing.Size((Px 820), (Px 560))
+$form.Size = New-Object System.Drawing.Size((Px 1240), (Px 780))
+$form.MinimumSize = New-Object System.Drawing.Size((Px 1220), (Px 600))
 $form.StartPosition = 'CenterScreen'
 $form.BackColor = [System.Drawing.Color]::White
 try { $form.Icon = [System.Drawing.Icon]::ExtractAssociatedIcon("$env:windir\System32\cleanmgr.exe") } catch { }
@@ -579,7 +580,11 @@ $lblTitle.AutoSize = $true
 $lblDisk = New-Object System.Windows.Forms.Label
 $lblDisk.AutoSize = $true
 $lblDisk.ForeColor = (& $Hex '#444444')
-$header.Controls.AddRange(@($lblTitle, $lblDisk))
+$lblSched = New-Object System.Windows.Forms.Label
+$lblSched.AutoSize = $true
+$lblSched.ForeColor = (& $Hex '#1565C0')
+$lblSched.Margin = New-Object System.Windows.Forms.Padding(0, (Px 2), 0, 0)
+$header.Controls.AddRange(@($lblTitle, $lblDisk, $lblSched))
 $layout.Controls.Add($header, 0, 0)
 
 function Update-Disk {
@@ -649,16 +654,24 @@ $prog.Controls.AddRange(@($pb, $lblStatus))
 $layout.Controls.Add($prog, 0, 4)
 
 # --- Botões ---
-$bar = New-Object System.Windows.Forms.FlowLayoutPanel
-$bar.AutoSize = $true; $bar.Dock = 'Fill'; $bar.WrapContents = $true
+# Barra inferior: botões à esquerda, espaço livre no meio, total + "Limpar" à direita
+$bar = New-Object System.Windows.Forms.TableLayoutPanel
+$bar.AutoSize = $true; $bar.Dock = 'Fill'; $bar.ColumnCount = 3; $bar.RowCount = 1
+[void]$bar.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+[void]$bar.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 100)))
+[void]$bar.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::AutoSize)))
+$barL = New-Object System.Windows.Forms.FlowLayoutPanel
+$barL.AutoSize = $true; $barL.WrapContents = $false; $barL.Margin = New-Object System.Windows.Forms.Padding(0)
+$barR = New-Object System.Windows.Forms.FlowLayoutPanel
+$barR.AutoSize = $true; $barR.WrapContents = $false; $barR.Anchor = 'Top, Right'; $barR.Margin = New-Object System.Windows.Forms.Padding(0)
 function New-Btn($text) {
     $b = New-Object System.Windows.Forms.Button
     $b.Text = $text; $b.AutoSize = $true
-    $b.Padding = New-Object System.Windows.Forms.Padding((Px 8), (Px 3), (Px 8), (Px 3))
+    $b.Padding = New-Object System.Windows.Forms.Padding((Px 4), (Px 3), (Px 4), (Px 3))
     $b
 }
 $btnScan  = New-Btn 'Analisar novamente'
-$btnRec   = New-Btn 'Marcar recomendados (verdes)'
+$btnRec   = New-Btn 'Marcar recomendados'
 $btnNone  = New-Btn 'Desmarcar tudo'
 $btnAdmin = New-Btn 'Abrir como administrador'
 $btnClean = New-Btn 'Limpar selecionados'
@@ -668,9 +681,12 @@ $btnClean.FlatStyle = 'Flat'
 $lblSel = New-Object System.Windows.Forms.Label
 $lblSel.AutoSize = $true; $lblSel.Font = $fontBold
 $lblSel.Margin = New-Object System.Windows.Forms.Padding((Px 16), (Px 8), (Px 8), 0)
-$bar.Controls.AddRange(@($btnScan, $btnRec, $btnNone))
-if (-not $isAdmin) { $bar.Controls.Add($btnAdmin) }
-$bar.Controls.AddRange(@($lblSel, $btnClean))
+$btnSched = New-Btn 'Abertura automática...'
+$barL.Controls.AddRange(@($btnScan, $btnRec, $btnNone, $btnSched))
+if (-not $isAdmin) { $barL.Controls.Add($btnAdmin) }
+$barR.Controls.AddRange(@($lblSel, $btnClean))
+$bar.Controls.Add($barL, 0, 0)
+$bar.Controls.Add($barR, 2, 0)
 $layout.Controls.Add($bar, 0, 5)
 
 # =====================================================================
@@ -904,7 +920,291 @@ $btnClean.add_Click({
     }
 })
 
-$form.add_Shown({ Update-Disk; Start-Scan })
+# =====================================================================
+#  Abertura automática (Agendador de Tarefas do Windows)
+#  - Dias da semana escolhidos OU a cada N dias, num horário fixo.
+#  - "Executar o quanto antes após uma inicialização perdida" fica DESLIGADO:
+#    se o PC estiver desligado no horário, aquela data é pulada.
+# =====================================================================
+$TaskName = 'Limpeza do PC - Abertura automatica'
+$DayShort = @('dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb')   # índice = [DayOfWeek]
+$DayOrder = @(1, 2, 3, 4, 5, 6, 0)                                 # segunda primeiro
+
+function Get-Schedule {
+    try {
+        $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+        $tr = @($t.Triggers)[0]
+        if (-not $tr) { return $null }
+        $start = [datetime]::Parse($tr.StartBoundary)
+        $s = @{ Time = $start; Start = $start.Date; Mode = 'weekly'; Days = @(); Interval = 1; Next = $null
+                Enabled = ($t.State -ne 'Disabled') }
+        try { $s.Next = (Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction Stop).NextRunTime } catch { }
+        if ($tr.CimClass.CimClassName -eq 'MSFT_TaskDailyTrigger') {
+            $s.Mode = 'interval'; $s.Interval = [int]$tr.DaysInterval
+        } else {
+            $mask = [int]$tr.DaysOfWeek
+            $s.Days = @(0..6 | Where-Object { $mask -band (1 -shl $_) })
+        }
+        return $s
+    } catch { return $null }
+}
+
+function Get-NextRun([string]$mode, [datetime]$time, [int[]]$days, [int]$interval, [datetime]$start) {
+    $now = Get-Date
+    if ($mode -eq 'weekly') {
+        if (-not $days -or $days.Count -eq 0) { return $null }
+        for ($i = 0; $i -le 7; $i++) {
+            $d = $now.Date.AddDays($i).Add($time.TimeOfDay)
+            if ($d -gt $now -and ($days -contains [int]$d.DayOfWeek)) { return $d }
+        }
+        return $null
+    }
+    if ($interval -lt 1) { return $null }
+    $d = $start.Date.Add($time.TimeOfDay)
+    while ($d -le $now) { $d = $d.AddDays($interval) }
+    return $d
+}
+
+function Format-Schedule([string]$mode, [datetime]$time, [int[]]$days, [int]$interval) {
+    $h = $time.ToString('HH:mm')
+    if ($mode -eq 'interval') {
+        if ($interval -eq 1) { return "todo dia às $h" }
+        return "a cada $interval dias às $h"
+    }
+    $sorted = @($DayOrder | Where-Object { $days -contains $_ })
+    if ($sorted.Count -eq 7) { $txt = 'todos os dias' }
+    elseif (($sorted -join ',') -eq '1,2,3,4,5') { $txt = 'segunda a sexta' }
+    else { $txt = ($sorted | ForEach-Object { $DayShort[$_] }) -join ', ' }
+    return "$txt às $h"
+}
+
+function Update-ScheduleLabel {
+    $s = Get-Schedule
+    if (-not $s) { $lblSched.Text = 'Abertura automática: desativada'; return }
+    $txt = 'Abertura automática: ' + (Format-Schedule $s.Mode $s.Time $s.Days $s.Interval)
+    if (-not $s.Enabled) { $txt += '  (pausada no Agendador de Tarefas)' }
+    elseif ($s.Next) { $txt += '   •   próxima: ' + ([datetime]$s.Next).ToString('ddd dd/MM \à\s HH:mm') }
+    $lblSched.Text = $txt
+}
+
+function Set-Schedule([string]$mode, [datetime]$time, [int[]]$days, [int]$interval, [datetime]$startDate) {
+    $at = $startDate.Date.Add($time.TimeOfDay)
+    if ($mode -eq 'weekly') {
+        $trig = New-ScheduledTaskTrigger -Weekly -WeeksInterval 1 -DaysOfWeek ([System.DayOfWeek[]]$days) -At $at
+    } else {
+        $trig = New-ScheduledTaskTrigger -Daily -DaysInterval $interval -At $at
+    }
+    $arg = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File `"$script:SelfPath`" -Agendado"
+    $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg -WorkingDirectory (Split-Path -Parent $script:SelfPath)
+    # Sem -StartWhenAvailable: horário perdido (PC desligado) é pulado.
+    $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
+    $pri = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName $TaskName -Action $act -Trigger $trig -Settings $set -Principal $pri -Force -ErrorAction Stop `
+        -Description 'Abre o app Limpeza do PC automaticamente. Configurado pelo próprio app (botão "Abertura automática...").' | Out-Null
+}
+
+function Remove-Schedule {
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop
+}
+
+function Show-ScheduleDialog([string]$CapturePath) {
+    $cur = Get-Schedule
+    $D = @{}
+    $script:D = $D
+
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = 'Abertura automática'
+    $dlg.Font = $font
+    $dlg.BackColor = [System.Drawing.Color]::White
+    $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false
+    $dlg.ShowInTaskbar = $false; $dlg.StartPosition = 'CenterParent'
+    $dlg.AutoSize = $true; $dlg.AutoSizeMode = 'GrowAndShrink'
+    $dlg.Padding = New-Object System.Windows.Forms.Padding((Px 16))
+    $D.dlg = $dlg
+
+    $main = New-Object System.Windows.Forms.FlowLayoutPanel
+    $main.FlowDirection = 'TopDown'; $main.WrapContents = $false; $main.AutoSize = $true
+    $dlg.Controls.Add($main)
+
+    function New-Row([int]$indent = 0) {
+        $r = New-Object System.Windows.Forms.FlowLayoutPanel
+        $r.AutoSize = $true; $r.WrapContents = $false
+        $r.Margin = New-Object System.Windows.Forms.Padding((Px $indent), 0, 0, (Px 4))
+        $r
+    }
+    function New-Lbl([string]$t, [int]$top = 6) {
+        $l = New-Object System.Windows.Forms.Label
+        $l.Text = $t; $l.AutoSize = $true
+        $l.Margin = New-Object System.Windows.Forms.Padding(0, (Px $top), (Px 4), 0)
+        $l
+    }
+
+    $intro = New-Lbl ("O app abre sozinho no horário escolhido.`n" +
+        "Se o PC estiver desligado (ou ninguém estiver conectado) nesse horário, " +
+        "aquela data é pulada e ele abre só na próxima.") 0
+    $intro.MaximumSize = New-Object System.Drawing.Size((Px 470), 0)
+    $intro.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, (Px 12))
+    $main.Controls.Add($intro)
+
+    # Horário
+    $rowTime = New-Row
+    $lt = New-Lbl 'Horário:'; $lt.Font = $fontBold
+    $D.time = New-Object System.Windows.Forms.DateTimePicker
+    $D.time.Format = 'Custom'; $D.time.CustomFormat = 'HH:mm'; $D.time.ShowUpDown = $true; $D.time.Width = (Px 80)
+    $rowTime.Controls.AddRange(@($lt, $D.time))
+    $main.Controls.Add($rowTime)
+
+    # Opção 1: dias da semana
+    $D.rbWeek = New-Object System.Windows.Forms.RadioButton
+    $D.rbWeek.Text = 'Nos dias da semana:'; $D.rbWeek.AutoSize = $true; $D.rbWeek.Font = $fontBold
+    $D.rbWeek.Margin = New-Object System.Windows.Forms.Padding(0, (Px 10), 0, (Px 2))
+    $main.Controls.Add($D.rbWeek)
+    $D.rowDays = New-Row 22
+    $D.days = @{}
+    foreach ($dw in $DayOrder) {   # (não usar $d: o PowerShell não diferencia $d de $D)
+        $cb = New-Object System.Windows.Forms.CheckBox
+        $cb.Text = $DayShort[$dw].Substring(0, 1).ToUpper() + $DayShort[$dw].Substring(1)
+        $cb.AutoSize = $true; $cb.Tag = $dw
+        $cb.add_CheckedChanged({ & $script:D.refresh })
+        $D.days[$dw] = $cb
+        $D.rowDays.Controls.Add($cb)
+    }
+    $main.Controls.Add($D.rowDays)
+    $D.rowQuick = New-Row 22
+    foreach ($q in @(@('Segunda a sexta', @(1, 2, 3, 4, 5)), @('Todos os dias', @(0, 1, 2, 3, 4, 5, 6)), @('Nenhum', @()))) {
+        $ll = New-Object System.Windows.Forms.LinkLabel
+        $ll.Text = $q[0]; $ll.AutoSize = $true; $ll.Tag = $q[1]
+        $ll.Margin = New-Object System.Windows.Forms.Padding(0, 0, (Px 12), 0)
+        $ll.add_LinkClicked({ param($s, $e) $sel = @($s.Tag); foreach ($k in $script:D.days.Keys) { $script:D.days[$k].Checked = ($sel -contains $k) } })
+        $D.rowQuick.Controls.Add($ll)
+    }
+    $main.Controls.Add($D.rowQuick)
+
+    # Opção 2: a cada N dias
+    $D.rbInt = New-Object System.Windows.Forms.RadioButton
+    $D.rbInt.Text = 'A cada X dias:'; $D.rbInt.AutoSize = $true; $D.rbInt.Font = $fontBold
+    $D.rbInt.Margin = New-Object System.Windows.Forms.Padding(0, (Px 10), 0, (Px 2))
+    $main.Controls.Add($D.rbInt)
+    $D.rowInt = New-Row 22
+    $D.num = New-Object System.Windows.Forms.NumericUpDown
+    $D.num.Minimum = 1; $D.num.Maximum = 365; $D.num.Width = (Px 60)
+    $D.start = New-Object System.Windows.Forms.DateTimePicker
+    $D.start.Format = 'Short'; $D.start.Width = (Px 120)
+    $D.rowInt.Controls.AddRange(@((New-Lbl 'A cada' 4), $D.num, (New-Lbl 'dias, começando em' 4), $D.start))
+    $main.Controls.Add($D.rowInt)
+
+    # Prévia da próxima abertura
+    $D.next = New-Lbl '' 14
+    $D.next.Font = $fontBold; $D.next.ForeColor = (& $Hex '#1565C0')
+    $main.Controls.Add($D.next)
+
+    # Botões
+    $rowBtn = New-Row
+    $rowBtn.Margin = New-Object System.Windows.Forms.Padding(0, (Px 14), 0, 0)
+    $D.save = New-Btn 'Salvar'
+    $D.save.Font = $fontBold; $D.save.FlatStyle = 'Flat'
+    $D.save.BackColor = $TagColor['verde']; $D.save.ForeColor = [System.Drawing.Color]::White
+    $D.off = New-Btn 'Desativar abertura automática'
+    $D.cancel = New-Btn 'Cancelar'
+    $D.cancel.DialogResult = 'Cancel'
+    $rowBtn.Controls.Add($D.save)
+    if ($cur) { $rowBtn.Controls.Add($D.off) }
+    $rowBtn.Controls.Add($D.cancel)
+    $main.Controls.Add($rowBtn)
+    $dlg.CancelButton = $D.cancel
+
+    # Lê o que está na tela
+    $D.read = {
+        $x = $script:D
+        @{
+            Mode     = $(if ($x.rbWeek.Checked) { 'weekly' } else { 'interval' })
+            Time     = $x.time.Value
+            Days     = [int[]]@($x.days.Keys | Where-Object { $x.days[$_].Checked })
+            Interval = [int]$x.num.Value
+            Start    = $x.start.Value.Date
+        }
+    }
+    $D.refresh = {
+        $x = $script:D
+        if (-not $x.ready) { return }
+        $x.rowDays.Enabled = $x.rbWeek.Checked; $x.rowQuick.Enabled = $x.rbWeek.Checked
+        $x.rowInt.Enabled = $x.rbInt.Checked
+        $v = & $x.read
+        $nx = Get-NextRun $v.Mode $v.Time $v.Days $v.Interval $v.Start
+        if ($nx) {
+            $x.next.Text = 'Próxima abertura: ' + $nx.ToString('dddd, dd/MM/yyyy \à\s HH:mm') +
+                           "`n(" + (Format-Schedule $v.Mode $v.Time $v.Days $v.Interval) + ')'
+        } else {
+            $x.next.Text = "Marque pelo menos um dia da semana.`n "
+        }
+    }
+
+    # Valores atuais (ou padrão: segunda a sexta às 13:00, a cada 15 dias)
+    $D.time.Value = $(if ($cur) { (Get-Date).Date.Add($cur.Time.TimeOfDay) } else { (Get-Date).Date.AddHours(13) })
+    $isInt = [bool]($cur -and $cur.Mode -eq 'interval')
+    $weekDays = $(if ($cur -and -not $isInt) { $cur.Days } else { @(1, 2, 3, 4, 5) })
+    foreach ($k in $D.days.Keys) { $D.days[$k].Checked = ($weekDays -contains $k) }
+    $D.num.Value = $(if ($isInt) { [Math]::Min(365, [Math]::Max(1, $cur.Interval)) } else { 15 })
+    $D.start.Value = $(if ($isInt) { $cur.Start } else { (Get-Date).Date })
+    $D.rbWeek.Checked = -not $isInt
+    $D.rbInt.Checked = $isInt
+    $D.ready = $true
+    & $D.refresh
+
+    foreach ($c in @($D.time, $D.start)) { $c.add_ValueChanged({ & $script:D.refresh }) }
+    $D.num.add_ValueChanged({ & $script:D.refresh })
+    $D.rbWeek.add_CheckedChanged({ & $script:D.refresh })
+
+    $D.save.add_Click({
+        $x = $script:D
+        $v = & $x.read
+        if ($v.Mode -eq 'weekly' -and $v.Days.Count -eq 0) {
+            [void][System.Windows.Forms.MessageBox]::Show('Marque pelo menos um dia da semana.', 'Abertura automática', 'OK', 'Warning')
+            return
+        }
+        $start = $(if ($v.Mode -eq 'interval') { $v.Start } else { (Get-Date).Date })
+        try {
+            Set-Schedule $v.Mode $v.Time $v.Days $v.Interval $start
+            $x.dlg.DialogResult = 'OK'
+            $x.dlg.Close()
+        } catch {
+            [void][System.Windows.Forms.MessageBox]::Show("Não foi possível criar o agendamento:`n`n$($_.Exception.Message)", 'Abertura automática', 'OK', 'Error')
+        }
+    })
+    $D.off.add_Click({
+        $x = $script:D
+        $r = [System.Windows.Forms.MessageBox]::Show('Desativar a abertura automática?', 'Abertura automática', 'YesNo', 'Question')
+        if ($r -ne 'Yes') { return }
+        try { Remove-Schedule } catch { }
+        $x.dlg.DialogResult = 'OK'
+        $x.dlg.Close()
+    })
+
+    if ($CapturePath) {
+        $dlg.StartPosition = 'Manual'; $dlg.Location = New-Object System.Drawing.Point(-4000, -4000)
+        $dlg.Show(); $dlg.Refresh()
+        $bmp = New-Object System.Drawing.Bitmap($dlg.Width, $dlg.Height)
+        $dlg.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $dlg.Width, $dlg.Height)))
+        $bmp.Save($CapturePath, [System.Drawing.Imaging.ImageFormat]::Png)
+        $bmp.Dispose(); $dlg.Close()
+        return
+    }
+    [void]$dlg.ShowDialog($form)
+    $dlg.Dispose()
+    Update-ScheduleLabel
+}
+
+$btnSched.add_Click({ Show-ScheduleDialog })
+
+$form.add_Shown({
+    Update-Disk
+    Update-ScheduleLabel
+    if ($Agendado) {
+        # Abertura automática: traz a janela para frente
+        $form.TopMost = $true; $form.Activate(); $form.TopMost = $false
+    }
+    Start-Scan
+})
 $form.add_FormClosing({ try { if ($script:Busy) { $script:PS.Stop() } } catch { } })
 
 [void]$form.ShowDialog()
